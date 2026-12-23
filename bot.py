@@ -1,12 +1,13 @@
-import ast, asyncio, base64, json, logging, operator, os, random, re, secrets, string, threading, time
+import ast, asyncio, base64, html, json, logging, operator, os, random, re, secrets, string, tempfile, threading, time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote
 
 import httpx
+import yt_dlp
 from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
+from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -43,19 +44,9 @@ SECRET = re.compile(
     r"\b(parolim|passwordim|pin ?kodim|cvv|kartam(ning)? raqami|passport(im| seriyam| raqamim)|"
     r"sms kodim|kod keldi|sirim|sir saqla|hech kimga aytma)|(?<!\d)(\d[ -]?){15}\d(?!\d)|\b[A-Z]{2} ?\d{7}\b", re.IGNORECASE)
 
-HELP = ("Men nimalar qila olaman:\n"
-        "💬 Suhbat: lichkada yozaver, gapni Doppivoy bilan boshla yoki tugat, yo reply qil\n"
-        "🎧 Ovozli xabarni eshitaman\n"
-        "🎵 /musiqa nomi - parcha va havola\n🎨 /rasm tavsif - rasm chizaman\n🎬 /video g'oya - video uchun prompt yozaman\n\n"
-        "🎮 /mafiya, /stopmafiya\n/son, /topishmoq, /emoji, /harf, /javob\n"
-        "/viktorina, /rostyolgon, /tqq\n😄 /latifa\n\n"
-        "👮 Guruh egasi uchun (men admin bo'lsam): mute, chiqarish, ban, qaytarish havolasi, "
-        "o'chirish, qadash, guruh nomi, so'kinish va janjal nazorati. Masalan: \"Doppivoy, buni chiqar\"\n"
-        "📊 /statistika - guruh statistikasi\n\n"
-        "🕹 /tezyoz, /misol, /bayroq, /poytaxt, /maqol\n/zar, /basket, /futbol, /dart, /bouling\n"
-        "🏆 /reyting\n🧰 /tozalash 100, /ogohlantir, /qoidalar, /sorov, /eslat\n\n"
-        "🛠 /obhavo, /valyuta, /namoz, /tarjima, /hisob, /wiki, /qisqa, /imlo, /qr, /parol\n\n"
-        "🧠 /nimabilasan, /unut")
+HELP = ("💬 Lichkada yozavering. Guruhda gapni Doppivoy bilan boshlang yoki reply qiling.\n"
+        "🎧 Ovozli xabarni ham eshitaman.\n"
+        "📋 Hamma imkoniyatlar: /menu\n🎮 O'yinlar: /oyinlar")
 
 FORMAT = """Faqat JSON qaytar:
 {"reply": "javob", "facts": ["yozayotgan odam haqida eslab qolishga arziydigan oddiy fakt"],
@@ -347,11 +338,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start(update, context):
     await track(update, context)
     await update.message.reply_text(
-        f"Salom, jo'ra! Men Doppivoyman. Nima gap? 😎\n\n{HELP}\n\n{NOTE}")
+        f"Salom, jo'ra! Men Doppivoyman. Nima gap? 😎\n\n{NOTE}", reply_markup=menu_keyboard())
 
 
 async def help_cmd(update, context):
-    await update.message.reply_text(HELP)
+    await menu_cmd(update, context)
 
 
 async def added(update, context):
@@ -360,58 +351,17 @@ async def added(update, context):
         if member.id == context.bot.id:
             await update.message.reply_text(f"Salom hammaga! Men Doppivoyman 😎\n\n{HELP}\n\n{NOTE}")
         elif not member.is_bot:
+            custom = (await load(update.effective_chat.id)).get("welcome")
             await update.message.reply_text(
-                f"Xush kelibsan, {member.first_name}! 👋\n\n{NOTE}")
+                f"Xush kelibsan, {member.first_name}! 👋\n\n{custom or ''}\n{NOTE}")
 
 
 async def setup(app):
     await app.bot.set_my_commands([
-        ('start', 'Boshlash'),
-        ('yordam', 'Hamma imkoniyatlar'),
-        ('obhavo', 'Ob-havo: /obhavo Toshkent'),
-        ('valyuta', 'Dollar, yevro, rubl kursi'),
-        ('namoz', 'Namoz vaqtlari'),
-        ('tarjima', 'Tarjima qilish'),
-        ('hisob', 'Kalkulyator'),
-        ('wiki', 'Vikipediyadan qidirish'),
-        ('qisqa', 'Matnni qisqartirish'),
-        ('imlo', 'Xatolarni tuzatish'),
-        ('qr', 'QR kod yasash'),
-        ('parol', 'Kuchli parol yaratish'),
-        ('musiqa', "Qo'shiq topish"),
-        ('rasm', 'Rasm chizish'),
-        ('video', 'Video uchun prompt'),
-        ('eslat', "Eslatma qo'yish"),
-        ('sorov', "So'rovnoma"),
-        ('latifa', 'Latifa'),
-        ('mafiya', "Mafiya o'yini"),
-        ('stopmafiya', "Mafiyani to'xtatish"),
-        ('son', 'Sonni top'),
-        ('topishmoq', 'Topishmoq'),
-        ('emoji', 'Emojini top'),
-        ('harf', "So'z tuzish"),
-        ('javob', "O'yin javobi"),
-        ('viktorina', 'Savol-javob'),
-        ('rostyolgon', "Rost yoki yolg'on"),
-        ('tqq', "Tosh, qaychi, qog'oz"),
-        ('tezyoz', 'Tez yozish'),
-        ('misol', 'Matematika misoli'),
-        ('bayroq', 'Bayroqni top'),
-        ('poytaxt', 'Poytaxtni top'),
-        ('maqol', 'Maqolni tugat'),
-        ('zar', 'Zar tashlash'),
-        ('basket', 'Basketbol'),
-        ('futbol', 'Futbol'),
-        ('dart', 'Dart'),
-        ('bouling', 'Bouling'),
-        ('reyting', "O'yin reytingi"),
-        ('statistika', 'Guruh statistikasi'),
-        ('qoidalar', 'Guruh qoidalari'),
-        ('ogohlantir', 'Ogohlantirish (ega)'),
-        ('tozalash', 'Xabar tozalash (ega)'),
-        ('nimabilasan', 'Men haqimda nima bilasan'),
-        ('unut', 'Meni unut'),
-        ('id', 'Mening ID raqamim'),
+        ("menu", "📋 Hamma bo'limlar"), ("malumot", "ℹ️ Ma'lumotlar"), ("oyinlar", "🎮 Hamma o'yinlar"),
+        ("obhavo", "🛠 Ob-havo"), ("valyuta", "🛠 Valyuta kursi"),
+        ("namoz", "🛠 Namoz vaqtlari"), ("tarjima", "🛠 Tarjima"), ("musiqa", "🎵 Qo'shiq topish"),
+        ("rasm", "🎨 Rasm chizish"), ("unut", "🧠 Meni unut"),
     ])
 
 
@@ -486,12 +436,53 @@ def words(text):
     return re.findall(r"[a-z']+", text.lower())
 
 
+def letters(word):
+    """O'zbek harflari: sh, ch, o', g' bitta harf."""
+    return re.findall(r"sh|ch|o'|g'|[a-z]|'", word)
+
+
 async def play(msg, user, chat):
     """Faol o'yinga javob bo'lsa True qaytaradi."""
     game = GAMES.get(chat.id)
     if not game:
         return False
     text = msg.text.strip()
+    if game["kind"] in ("chain", "hang"):
+        w = words(text)
+        if len(w) != 1 or w[0] != norm(text):
+            return False
+        word = w[0]
+        if game["kind"] == "chain":
+            parts = letters(word)
+            if len(parts) < 2 or parts[0] != game["letter"]:
+                return False
+            if word in game["used"]:
+                await msg.reply_text("Bu so'z aytilgan, boshqasini top!")
+            else:
+                game["used"].add(word)
+                game["letter"] = parts[-1]
+                await msg.reply_text(f"✅ {user.first_name}! Endi «{parts[-1].upper()}» harfiga so'z ayt. ({len(game['used'])})")
+            return True
+        answer = letters(game["answer"])
+        parts = letters(word)
+        if word == game["answer"]:
+            game["open"].update(answer)
+        elif len(parts) != 1:
+            return False
+        elif parts[0] in answer:
+            game["open"].add(parts[0])
+        else:
+            game["lives"] -= 1
+        shown = " ".join(x.upper() if x in game["open"] else "_" for x in answer)
+        if all(x in game["open"] for x in answer):
+            GAMES.pop(chat.id, None)
+            await msg.reply_text(f"🎉 {shown}\nTopding, {user.first_name}!")
+        elif game["lives"] <= 0:
+            GAMES.pop(chat.id, None)
+            await msg.reply_text(f"💀 Jonlar tugadi. So'z: {game['answer']}")
+        else:
+            await msg.reply_text(f"{shown}\nJon: {'❤️' * game['lives']}")
+        return True
     if game["kind"] == "number":
         if not text.isdecimal() or len(text) > 3:
             return False
@@ -1341,6 +1332,455 @@ async def password_cmd(update, context):
         f"🔑 <code>{password}</code>\nSaqlab oling va bu xabarni o'chiring.", parse_mode="HTML")
 
 
+# ---------- INSTAGRAM ----------
+
+INSTA = re.compile(r"https?://(?:www\.)?instagram\.com/(?:[\w.]+/)?(?:reel|reels|p|tv)/[\w-]+")
+AUDD_TOKEN = os.getenv("AUDD_TOKEN")
+INSTA_LOCK = asyncio.Semaphore(1)  # bepul serverda bittadan yuklaymiz
+MAX_VIDEO = 49 * 1024 * 1024
+
+
+def download_video(url, folder):
+    options = {"outtmpl": os.path.join(folder, "video.%(ext)s"), "format": "b[ext=mp4]/b",
+               "noplaylist": True, "playlist_items": "1", "max_filesize": MAX_VIDEO,
+               "socket_timeout": 30, "quiet": True, "no_warnings": True}
+    with yt_dlp.YoutubeDL(options) as ydl:
+        ydl.download([url])
+    files = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".mp4")]
+    return files[0] if files else None
+
+
+async def find_song(data):
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.post("https://api.audd.io/", data={"api_token": AUDD_TOKEN},
+                         files={"file": ("video.mp4", data, "video/mp4")})
+        r.raise_for_status()
+        answer = r.json()
+    if answer.get("status") != "success":
+        raise RuntimeError(answer.get("error"))
+    return answer.get("result")
+
+
+async def on_instagram(update, context):
+    msg = update.effective_message
+    url = INSTA.search(msg.text).group(0)
+    await track(update, context)
+    indicator = asyncio.create_task(typing(msg.chat))
+    try:
+        async with INSTA_LOCK:
+            with tempfile.TemporaryDirectory() as folder:
+                path = await asyncio.to_thread(download_video, url, folder)
+                if not path:
+                    return await msg.reply_text("Video olinmadi yoki juda katta (50 MB dan ortiq).")
+                with open(path, "rb") as f:
+                    data = f.read()
+        await msg.reply_video(data, supports_streaming=True, write_timeout=120)
+    except Exception as e:
+        log.warning("Instagram xato: %s", e)
+        return await msg.reply_text("Instagram videoni bermadi, jo'ra. Video yopiq bo'lishi yoki "
+                                    "Instagram serverimizni bloklagan bo'lishi mumkin.")
+    finally:
+        indicator.cancel()
+    if not AUDD_TOKEN:
+        return await msg.reply_text("Qo'shiqni aniqlash hali yoqilmagan (AUDD_TOKEN yo'q).")
+    if len(data) > 10 * 1024 * 1024:
+        return await msg.reply_text("Video 10 MB dan katta, qo'shig'ini aniqlay olmadim.")
+    try:
+        song = await find_song(data)
+    except Exception as e:
+        log.warning("AudD xato: %s", e)
+        return await msg.reply_text("Qo'shiqni hozir aniqlay olmadim.")
+    if not song:
+        return await msg.reply_text("Bu videodagi qo'shiqni tanimadim.")
+    await send_music(msg, f"{song.get('artist', '')} {song.get('title', '')}")
+
+
+# ---------- SO'Z O'YINLARI ----------
+
+WORDS = SCRAMBLE + ["quyosh", "choynak", "yulduz", "daraxt", "bozor", "qovun", "shahar", "do'stlik"]
+
+
+async def chain_game(update, context):
+    word = random.choice(WORDS)
+    GAMES[update.effective_chat.id] = {"kind": "chain", "letter": letters(word)[-1], "used": {word}}
+    await update.message.reply_text(
+        f"🔗 So'z zanjiri! Birinchi so'z: {word.upper()}\n«{letters(word)[-1].upper()}» harfiga so'z yozing. "
+        "To'xtatish: /javob")
+
+
+async def hang_game(update, context):
+    word = random.choice(WORDS)
+    GAMES[update.effective_chat.id] = {"kind": "hang", "answer": word, "open": set(), "lives": 6}
+    await update.message.reply_text(
+        f"🔤 So'zni top: {' '.join('_' for _ in letters(word))}\nBittadan harf yoki butun so'z yozing. Jon: 6")
+
+
+async def missing_game(update, context):
+    word = random.choice(WORDS)
+    parts = letters(word)
+    i = random.randrange(len(parts))
+    shown = "".join("_" if n == i else x for n, x in enumerate(parts))
+    await ask(update, f"🕳 Qaysi so'z? {shown.upper()}", word)
+
+
+async def reverse_game(update, context):
+    word = random.choice(WORDS)
+    await ask(update, f"🔁 Teskari o'qing: {''.join(reversed(letters(word))).upper()}", word)
+
+
+async def choose_cmd(update, context):
+    options = [x.strip() for x in update.message.text.partition(" ")[2].split("|") if x.strip()]
+    if len(options) < 2:
+        return await update.message.reply_text("Masalan: /tanla osh | somsa | lag'mon")
+    await update.message.reply_text(f"🎯 Mening tanlovim: {random.choice(options)[:200]}")
+
+
+# ---------- MENYU ----------
+
+MENU = {
+    "soz": ("🔤 So'z o'yinlari", [
+        "/zanjir — so'z zanjiri", "/top — yashirin so'z", "/tushdi — tushib qolgan harf",
+        "/teskari — teskari so'z", "/harf — harflardan so'z tuz", "/topishmoq — topishmoq",
+        "/maqol — maqolni tugat", "/emoji — emojini top", "/tezyoz — tez yozish", "/javob — javobni ko'rish"]),
+    "oyin": ("🎮 O'yinlar", [
+        "/mafiya — mafiya (guruhda)", "/stopmafiya — to'xtatish", "/son — sonni top", "/misol — matematika",
+        "/bayroq — bayroqni top", "/poytaxt — poytaxtni top", "/viktorina — savol-javob",
+        "/rostyolgon — rost yoki yolg'on", "/tqq — tosh, qaychi, qog'oz", "/zar — zar", "/basket — basketbol",
+        "/futbol — futbol", "/dart — dart", "/bouling — bouling", "/reyting — ballar jadvali"]),
+    "asbob": ("🛠 Foydali", [
+        "/obhavo — ob-havo", "/valyuta — dollar, yevro, rubl", "/namoz — namoz vaqtlari",
+        "/tarjima matn — tarjima", "/hisob 2+2 — kalkulyator", "/wiki mavzu — Vikipediya",
+        "/qisqa — matnni qisqartirish", "/imlo — xatoni tuzatish", "/qr matn — QR kod",
+        "/parol — parol yaratish", "/eslat 30 choy — eslatma", "/tanla osh | somsa — tanlab berish"]),
+    "media": ("🎵 Musiqa va media", [
+        "/musiqa nomi — parcha va havola", "/rasm tavsif — rasm chizish", "/video g'oya — video prompti",
+        "/latifa — latifa", "Instagram linkini tashlang — videoni yuboraman"]),
+    "guruh": ("👥 Guruh", [
+        "/statistika — guruh statistikasi", "/sorov savol | a | b — so'rovnoma", "/qoidalar — qoidalar",
+        "/adminlar — adminlar ro'yxati", "/shikoyat — adminlarni chaqirish (reply)",
+        "/olish nom — saqlangan yozuv", "/saqla nom matn — yozuv saqlash (ega)",
+        "/chaqir matn — a'zolarni chaqirish (ega)", "/salomlash matn — kutib olish matni (ega)"]),
+    "tartib": ("👮 Tartib (ega)", [
+        "/antilink yoq — havolalarni o'chirish", "/antiflood yoq — spamni to'xtatish",
+        "/taqiq so'z — so'zni taqiqlash", "/yopish — guruhni yopish", "/ochish — guruhni ochish",
+        "/ogohlantir — ogohlantirish", "/tozalash 100 — xabar o'chirish",
+        "O'chirish uchun: /antilink ochir, /antiflood ochir"]),
+    "men": ("🧠 Men haqimda", [
+        "/nimabilasan — nimani eslayman", "/unut — meni unut", "/id — ID raqaming"]),
+}
+
+
+ABOUT = """ℹ️ Men Doppivoyman — ko'cha tilida gaplashadigan sun'iy intellektli botman. Meni Sarvar ismli bola yaratgan.
+
+Nima qila olaman:
+• Har xil mavzuda suhbatlashaman, savollarga javob beraman.
+• Ovozli xabarni eshitib javob beraman.
+• Suhbatimiz yaxshi o'tishi uchun ba'zi gaplarni eslab qolaman.
+• O'yin o'ynayman, foydali ishlarda yordam beraman, guruhda tartib saqlayman.
+
+Meni chaqirish: lichkada shunchaki yozing. Guruhda gapni "Doppivoy" bilan boshlang yoki tugating, yo xabarimga reply qiling. Ba'zida xato qilishim mumkin.
+
+Batafsil ko'rish uchun bo'limni tanlang:"""
+
+INFO = {
+    "soz": """/zanjir — men so'z aytaman, siz uning oxirgi harfiga yangi so'z yozasiz. So'z takrorlanmaydi.
+/top — yashirin so'zni bittadan harf yozib topasiz. 6 ta jon bor.
+/tushdi — so'zdan tushib qolgan harfni topib, butun so'zni yozasiz.
+/teskari — teskari yozilgan so'zni to'g'rilab yozasiz.
+/harf — aralashgan harflardan so'z tuzasiz.
+/topishmoq — topishmoqqa javob yozasiz.
+/maqol — maqolning tushib qolgan so'zini yozasiz.
+/emoji — emojilar qaysi so'zligini topasiz.
+/tezyoz — berilgan gapni birinchi bo'lib yozgan yutadi.
+/javob — javobni ko'rsatib, o'yinni tugatadi.""",
+    "oyin": """/mafiya — guruhda mafiya o'yini, kamida 4 kishi (men ham o'ynayman).
+/stopmafiya — o'yinni ochgan odam yoki ega to'xtatadi.
+/son — 1 dan 100 gacha o'ylagan sonimni topasiz.
+/misol — hisob misolini birinchi yechgan yutadi.
+/bayroq — bayroqqa qarab davlatni topasiz.
+/poytaxt — davlat poytaxtini yozasiz.
+/viktorina — variantli savol.
+/rostyolgon — gap rostmi yoki yolg'onmi, tanlaysiz.
+/tqq — men bilan tosh, qaychi, qog'oz.
+/zar, /basket, /futbol, /dart, /bouling — omad o'yinlari.
+/reyting — guruhda kim ko'p yutgani.""",
+    "asbob": """/obhavo Samarkand — shaharning bugungi ob-havosi.
+/valyuta — Markaziy bankdan dollar, yevro, rubl kursi.
+/namoz Toshkent — taxminiy namoz vaqtlari.
+/tarjima matn — tarjima qiladi. Xabarga reply qilsa ham bo'ladi.
+/hisob (25+5)*4 — kalkulyator.
+/wiki Amir Temur — Vikipediyadan qisqa ma'lumot.
+/qisqa — uzun xabarga reply qiling, qisqartiraman.
+/imlo matn — xatolarni tuzataman.
+/qr matn — matn yoki havoladan QR kod.
+/parol — kuchli parol (faqat lichkada).
+/eslat 30 choy ichish — 30 daqiqadan keyin eslataman. Server qayta yonsa, eslatma o'chadi.
+/tanla osh | somsa — bittasini tanlab beraman.""",
+    "media": """/musiqa qo'shiq nomi — 30 soniyalik parcha va YouTube havolasi.
+/rasm tog'dagi choyxona — tavsif bo'yicha rasm chizaman.
+/video g'oya — Google Flow uchun video prompti yozib beraman.
+/latifa — bitta latifa.
+Instagram linki — ochiq videoni yuklab yuboraman va qo'shig'ini aniqlashga harakat qilaman. Ba'zan Instagram ruxsat bermasligi mumkin.""",
+    "guruh": """/statistika — a'zolar soni va eng faollar.
+/sorov Qayerga? | Bog' | Kino — so'rovnoma ochadi.
+/qoidalar — qoidalarni ko'rsatadi. Ega: /qoidalar matn.
+/adminlar — adminlar ro'yxati.
+/shikoyat — yomon xabarga reply qiling, adminlarni chaqiraman.
+/saqla manzil Chilonzor — ega yozuv saqlaydi.
+/olish manzil — saqlangan yozuvni ko'rsatadi.
+/chaqir matn — ega men tanigan a'zolarni chaqiradi.
+/salomlash matn — ega kutib olish matnini o'zgartiradi.""",
+    "tartib": """Bu bo'lim guruh egasi uchun. Men admin bo'lishim kerak.
+/antilink yoq — oddiy a'zolarning havolalarini o'chiraman.
+/antiflood yoq — 10 soniyada 6 tadan ko'p yozganga 10 daqiqa mute.
+/taqiq so'z — so'zni taqiqlaydi, qayta yozilsa olib tashlaydi.
+/yopish va /ochish — guruhda yozishni yopadi yoki ochadi.
+/ogohlantir — reply qiling. 3 ta bo'lsa, 1 soat mute.
+/tozalash 100 — oxirgi xabarlarni o'chiradi (48 soatdan yangilari).
+O'chirish: /antilink ochir, /antiflood ochir.
+Buyruqsiz ham: "Doppivoy, buni chiqar" deb reply qiling.""",
+    "men": """/nimabilasan — siz haqingizda nimani eslab qolganimni ko'rsataman.
+/unut — siz haqingizdagi ma'lumot va suhbat tarixini o'chiraman.
+/id — Telegram ID raqamingiz.""",
+}
+
+
+def info_keyboard():
+    buttons = [InlineKeyboardButton(MENU[k][0], callback_data=f"info:{k}") for k in INFO]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    return InlineKeyboardMarkup(rows + [[InlineKeyboardButton("⬅️ Menyu", callback_data="menu:home")]])
+
+
+async def info_cmd(update, context):
+    await update.message.reply_text(ABOUT, reply_markup=info_keyboard())
+
+
+async def info_button(update, context):
+    q = update.callback_query
+    await q.answer()
+    key = q.data.split(":")[1]
+    if key in INFO:
+        text = f"{MENU[key][0]}\n\n{INFO[key]}"
+        markup = keyboard([("⬅️ Orqaga", "info:home")])
+    else:
+        text, markup = ABOUT, info_keyboard()
+    try:
+        await q.edit_message_text(text, reply_markup=markup)
+    except Exception as e:
+        log.warning("Ma'lumot xato: %s", e)
+
+
+def menu_keyboard():
+    buttons = [InlineKeyboardButton(title, callback_data=f"menu:{key}") for key, (title, _) in MENU.items()]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    return InlineKeyboardMarkup(rows + [[InlineKeyboardButton("ℹ️ Ma'lumotlar", callback_data="info:home")]])
+
+
+MENU_TITLE = "📋 Doppivoy menyusi. Bo'limni tanla:"
+
+
+async def menu_cmd(update, context):
+    await update.message.reply_text(MENU_TITLE, reply_markup=menu_keyboard())
+
+
+async def games_cmd(update, context):
+    await update.message.reply_text("🎮 Qaysi o'yinlar?", reply_markup=keyboard(
+        [(MENU[k][0], f"menu:{k}") for k in ("soz", "oyin")]))
+
+
+async def menu_button(update, context):
+    q = update.callback_query
+    await q.answer()
+    key = q.data.split(":")[1]
+    if key in MENU:
+        title, lines = MENU[key]
+        text, markup = f"{title}\n\n" + "\n".join(lines), keyboard([("⬅️ Orqaga", "menu:home")])
+    else:
+        text, markup = MENU_TITLE, menu_keyboard()
+    try:
+        await q.edit_message_text(text, reply_markup=markup)
+    except Exception as e:
+        log.warning("Menyu xato: %s", e)
+
+
+# ---------- GURUH: 10 TA IMKONIYAT ----------
+
+FLOOD = {}  # (chat_id, user_id) -> oxirgi xabarlar vaqti
+
+
+async def is_admin(chat, user_id):
+    return (await chat.get_member(user_id)).status in ("creator", "administrator")
+
+
+async def group_filter(update, context):
+    """Havola, taqiqlangan so'z va flood nazorati."""
+    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not user or msg.sender_chat:
+        return
+    data = await load(chat.id)
+    banned = data.get("banned", [])
+    if not (data.get("antilink") or data.get("antiflood") or banned):
+        return
+    text = norm(msg.text or msg.caption or "")
+    entities = list(msg.entities or []) + list(msg.caption_entities or [])
+    link = data.get("antilink") and any(e.type in ("url", "text_link") for e in entities)
+    bad = any(re.search(rf"(?<![\w']){re.escape(w)}(?![\w'])", text) for w in banned)
+    flood = False
+    if data.get("antiflood"):
+        now, key = time.monotonic(), (chat.id, user.id)
+        FLOOD[key] = [t for t in FLOOD.get(key, []) if now - t < 10] + [now]
+        flood = len(FLOOD[key]) > 6
+    if not (link or bad or flood) or await is_admin(chat, user.id):
+        return
+    try:
+        if flood:
+            FLOOD.pop((chat.id, user.id), None)
+            await mute(chat, user.id, 10)
+            await chat.send_message(f"{user.first_name}, juda tez yozyapsan. 10 daqiqa dam ol 🤐")
+        await msg.delete()
+    except Exception as e:
+        log.warning("Guruh nazorati xato: %s", e)
+    raise ApplicationHandlerStop
+
+
+async def change(update, **values):
+    """Guruh egasi uchun sozlamani saqlaydi."""
+    chat = update.effective_chat
+    if chat.type == "private" or not await is_owner(update):
+        await update.message.reply_text("Buni faqat guruhda, guruh egasi qila oladi.")
+        return False
+    async with LOCKS.setdefault(chat.id, asyncio.Lock()):
+        data = await load(chat.id)
+        data.update(values)
+        await save(chat.id, data)
+    return True
+
+
+def rest(update):
+    return update.message.text.partition(" ")[2].strip()
+
+
+async def welcome_cmd(update, context):
+    text = rest(update)[:500]
+    if await change(update, welcome=text):
+        await update.message.reply_text("✅ Kutib olish matni saqlandi." if text else "Oddiy salomga qaytdim.")
+
+
+async def farewell(update, context):
+    member = update.message.left_chat_member
+    if member and not member.is_bot:
+        await update.message.reply_text(f"Xayr, {member.first_name}! 👋")
+
+
+async def toggle(update, key, title):
+    word = rest(update).lower()
+    if word not in ("yoq", "ochir"):
+        return await update.message.reply_text(f"Masalan: /{key} yoq yoki /{key} ochir")
+    if await change(update, **{key: word == "yoq"}):
+        await update.message.reply_text(f"{title}: {'yoqildi ✅' if word == 'yoq' else chr(10060) + ' ochirildi'}")
+
+
+async def antilink_cmd(update, context):
+    await toggle(update, "antilink", "Havola taqiqi")
+
+
+async def antiflood_cmd(update, context):
+    await toggle(update, "antiflood", "Flood nazorati")
+
+
+async def banword_cmd(update, context):
+    data = await load(update.effective_chat.id)
+    word = norm(rest(update))[:40]
+    words_ = data.get("banned", [])
+    if not word:
+        return await update.message.reply_text(
+            f"Taqiqlangan so'zlar soni: {len(words_)}. /taqiq so'z — qo'shish yoki olib tashlash")
+    removed = word in words_
+    words_ = [w for w in words_ if w != word] if removed else (words_ + [word])[-100:]
+    if await change(update, banned=words_):
+        await update.message.reply_text("✅ Olib tashlandi." if removed else "✅ Taqiqqa qo'shildi.")
+
+
+async def note_save_cmd(update, context):
+    name, _, text = rest(update).partition(" ")
+    if not name or not text:
+        return await update.message.reply_text("Masalan: /saqla manzil Chilonzor 5")
+    if SECRET.search(text):
+        return await update.message.reply_text(WARNING)
+    notes = (await load(update.effective_chat.id)).get("notes", {})
+    notes[name.lower()[:30]] = text[:1000]
+    if await change(update, notes=notes):
+        await update.message.reply_text(f"✅ Saqlandi. Olish: /olish {name.lower()[:30]}")
+
+
+async def note_get_cmd(update, context):
+    notes = (await load(update.effective_chat.id)).get("notes", {})
+    name = rest(update).lower()
+    await update.message.reply_text(
+        notes.get(name) or "Saqlanganlar: " + (", ".join(notes) or "hozircha yo'q"))
+
+
+async def call_cmd(update, context):
+    chat, msg = update.effective_chat, update.message
+    if chat.type == "private" or not await is_owner(update):
+        return await msg.reply_text("Buni faqat guruhda, guruh egasi qila oladi.")
+    members = list((await load(chat.id))["members"].items())[:50]
+    await msg.reply_text(f"📣 {rest(update)[:500] or 'Hamma yig‘ilsin!'}")
+    for i in range(0, len(members), 5):
+        await chat.send_message(" ".join(
+            f'<a href="tg://user?id={uid}">{html.escape(m.get("name", "a‘zo"))}</a>'
+            for uid, m in members[i:i + 5]), parse_mode="HTML")
+
+
+async def report_cmd(update, context):
+    chat, msg = update.effective_chat, update.message
+    if chat.type == "private" or not msg.reply_to_message:
+        return await msg.reply_text("Guruhda muammoli xabarga reply qilib /shikoyat yozing.")
+    admins = [a.user for a in await chat.get_administrators() if not a.user.is_bot]
+    await msg.reply_to_message.reply_text("🚨 Adminlar, shu xabarni ko'ring: " + " ".join(
+        f'<a href="tg://user?id={u.id}">{html.escape(u.first_name)}</a>' for u in admins[:5]), parse_mode="HTML")
+
+
+async def admins_cmd(update, context):
+    chat = update.effective_chat
+    if chat.type == "private":
+        return await update.message.reply_text("Bu buyruq guruhda ishlaydi.")
+    admins = await chat.get_administrators()
+    await update.message.reply_text("👮 Adminlar:\n" + "\n".join(f"• {a.user.first_name}" for a in admins))
+
+
+async def close_cmd(update, context):
+    chat = update.effective_chat
+    if chat.type == "private" or not await is_owner(update):
+        return await update.message.reply_text("Buni faqat guruhda, guruh egasi qila oladi.")
+    try:
+        current = (await context.bot.get_chat(chat.id)).permissions
+        if current and current.can_send_messages:
+            await change(update, perms=current.to_dict())
+        await chat.set_permissions(ChatPermissions.no_permissions())
+        await update.message.reply_text("🔒 Guruh yopildi. Ochish: /ochish")
+    except Exception as e:
+        log.warning("Yopish xato: %s", e)
+        await update.message.reply_text("Qilolmadim. Meni admin qilib, huquq bering.")
+
+
+async def open_cmd(update, context):
+    chat = update.effective_chat
+    if chat.type == "private" or not await is_owner(update):
+        return await update.message.reply_text("Buni faqat guruhda, guruh egasi qila oladi.")
+    saved = (await load(chat.id)).get("perms")
+    perms = ChatPermissions(**saved) if saved else ChatPermissions(
+        can_send_messages=True, can_send_photos=True, can_send_videos=True, can_send_audios=True,
+        can_send_documents=True, can_send_voice_notes=True, can_send_video_notes=True,
+        can_send_other_messages=True, can_send_polls=True, can_add_web_page_previews=True)
+    try:
+        await chat.set_permissions(perms)
+        await update.message.reply_text("🔓 Guruh ochildi.")
+    except Exception as e:
+        log.warning("Ochish xato: %s", e)
+        await update.message.reply_text("Qilolmadim. Meni admin qilib, huquq bering.")
+
+
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -1375,13 +1815,23 @@ def main():
                           ("eslat", remind_cmd), ("sorov", poll_cmd),
                           ("obhavo", weather_cmd), ("valyuta", rate_cmd), ("namoz", prayer_cmd),
                           ("tarjima", translate_cmd), ("hisob", calc_cmd), ("wiki", wiki_cmd),
-                          ("qisqa", short_cmd), ("imlo", spell_cmd), ("qr", qr_cmd), ("parol", password_cmd)] + [(n, dice_game) for n in DICE]:
+                          ("qisqa", short_cmd), ("imlo", spell_cmd), ("qr", qr_cmd), ("parol", password_cmd),
+                          ("menu", menu_cmd), ("malumot", info_cmd), ("salomlash", welcome_cmd), ("antilink", antilink_cmd),
+                          ("antiflood", antiflood_cmd), ("taqiq", banword_cmd), ("saqla", note_save_cmd),
+                          ("olish", note_get_cmd), ("chaqir", call_cmd), ("shikoyat", report_cmd),
+                          ("adminlar", admins_cmd), ("yopish", close_cmd), ("ochish", open_cmd), ("oyinlar", games_cmd), ("zanjir", chain_game), ("top", hang_game),
+                          ("tushdi", missing_game), ("teskari", reverse_game), ("tanla", choose_cmd)] + [(n, dice_game) for n in DICE]:
         app.add_handler(CommandHandler(name, handler))
+    app.add_handler(CallbackQueryHandler(info_button, pattern=r"^info:"))
+    app.add_handler(CallbackQueryHandler(menu_button, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(purge_button, pattern=r"^purge:"))
     app.add_handler(CallbackQueryHandler(rps_button, pattern=r"^rps:"))
     app.add_handler(CallbackQueryHandler(mafia_button, pattern=r"^m:"))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, added))
+    app.add_handler(MessageHandler(filters.StatusUpdate.LEFT_CHAT_MEMBER, farewell))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL, group_filter), group=-1)
     app.add_handler(MessageHandler((filters.VOICE | filters.AUDIO) & filters.UpdateType.MESSAGE, on_audio))
+    app.add_handler(MessageHandler(filters.Regex(INSTA) & filters.UpdateType.MESSAGE, on_instagram))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE, on_text))
     app.run_polling()
 
